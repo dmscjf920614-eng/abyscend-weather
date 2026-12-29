@@ -15,11 +15,13 @@ FRESH = 50 * 60      # 지난 파일이 이만큼 안 지났으면 쉼 (한 시�
 HOURS = 7            # 지금 시간부터 몇 칸
 SRC = "기상청"
 MISS = 20            # 끝까지 못 받은 도시가 이만큼이면 새로 안 올림 (지난 파일이 그대로 남음)
-#   묻는 수 = 한 번에 특보 1 + 도시 40 × 2 = 81 · 하루 24번 = 2천쯤 (한도 하루 1만 · 서비스마다 따로)
-#   기상청이 몰아서 물으면 말없이 끊음 (12-29 첫 판 = 넷이 같이 물어 5곳 빠짐) → 둘이 같이 + 사이마다 쉼 + 끝에 빠진 도시만 하나씩 다시
+#   묻는 수 = 한 번에 특보 1 + 도시 40 (비 오는 도시만 단기예보도 한 번 더) = 41~81 · 하루 24번 = 1천~2천쯤 (한도 하루 1만 · 서비스마다 따로)
+#   기상청이 몰아서 물으면 말없이 끊음 (12-29 첫 판 = 넷이 같이 물어 5곳 빠짐) → 셋이 같이 + 사이마다 쉼 + 끝에 빠진 도시만 다시
+#   외국 (GitHub)에서는 한 번 묻는 데 5초쯤 걸림 (12-29 둘째 판) → 안 물어도 되는 것은 안 물음
 TOP = 130            # 한 판에 이만큼까지만 물음 (판마다 다 실패해 한 시간에 세 번 돌아도 하루 1만 밑)
-LONG = 210           # 초 · 이만큼 지나면 새로 안 물음
-USE = {"n": 0, "t": time.time(), "seen": set()}      # 이번 판에 물은 수 · 시작한 때 · 나온 강수량과 낙뢰 글
+LONG = 210           # 초 · 이만큼 지나면 새로 안 물음 (첫 바퀴는 HALF까지 = 다시 물을 시간을 남김)
+HALF = 140
+USE = {"n": 0, "t": time.time(), "seen": set(), "try": 4, "end": LONG, "ok": [], "no": {}}      # 이번 판에 물은 수 · 시작한 때 · 나온 강수량과 낙뢰 글
 
 # 도시 = 받는 쪽 표와 같은 이름 · 자리
 # 끝 두 칸 = 특보 글에서 찾는 법: 시도 이름에 들어가는 글, 그 안의 구역 이름 ("" = 시도 전체가 이 도시)
@@ -66,14 +68,16 @@ def call(path, key, **q):
     q = dict(serviceKey=urllib.parse.unquote(key), pageNo=1, dataType="JSON", **q)
     url = API + path + "?" + urllib.parse.urlencode(q)
     why = ""
-    for n in range(4):
+    for n in range(USE["try"]):
         time.sleep(3 * n if n else .15)
-        if USE["n"] >= TOP or time.time() - USE["t"] > LONG:
+        if USE["n"] >= TOP or time.time() - USE["t"] > USE["end"]:
             raise Bad(why or "이번 판에 물을 수를 다 씀")
         USE["n"] += 1
+        t0 = time.time()
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "weather-file"}), timeout=12) as r:
                 x = r.read().decode("utf-8", "replace")
+            USE["ok"].append(time.time() - t0)
         except urllib.error.HTTPError as e:
             why = f"HTTP {e.code}"
             if e.code in (401, 403):
@@ -81,6 +85,7 @@ def call(path, key, **q):
             continue
         except Exception as e:
             why = type(e).__name__
+            USE["no"][why] = USE["no"].get(why, 0) + 1
             continue
         try:
             o = json.loads(x)["response"]
@@ -218,11 +223,15 @@ def one(key, now, c, w, show=0, old=()):
             u = ask(a - datetime.timedelta(hours=1)) + u
     except Bad as e:
         err = e
-    try:
-        v = call("VilageFcstInfoService_2.0/getVilageFcst", key, numOfRows=200, base_date=b.strftime("%Y%m%d"), base_time=b.strftime("%H00"), nx=nx, ny=ny)
+    U = rows(u)
+    try:      # 단기예보 = 비가 소나기인지 볼 때, 초단기예보를 못 받았을 때만
+        wet = any(num(U[t].get("PTY")) in (1, 5) for t in U if t >= h0)
+        if wet or not old and h0 not in U or not any(t > h0 for t in U):
+            v = call("VilageFcstInfoService_2.0/getVilageFcst", key, numOfRows=200, base_date=b.strftime("%Y%m%d"), base_time=b.strftime("%H00"), nx=nx, ny=ny)
     except Bad as e:
         err = err or e
     if show:
+        print(USE['n'], '번 물음')
         for r in u + v[:60]:
             print(" ", r.get("fcstTime"), r.get("category"), r.get("fcstValue"))
     L = [r for r in cells(rows(u), rows(v), w) if h0 <= r[0] < h0 + HOURS * 3600]
@@ -236,7 +245,7 @@ def one(key, now, c, w, show=0, old=()):
 def make(key, now, prev):
     """→ (새 파일 | None, 알림 글들)"""
     say = []
-    USE.update(n=0, t=time.time(), seen=set())
+    USE.update({"n": 0, "t": time.time(), "seen": set(), "try": 2, "end": HALF, "ok": [], "no": {}})
     w = {}
     try:
         it = call("WthrWrnInfoService/getPwnStatus", key, numOfRows=10)
@@ -264,20 +273,22 @@ def make(key, now, prev):
         res.append(f(ids[1]))
     if not res[-1][1]:      # 키가 틀렸거나 두 도시가 잇따라 안 되면 나머지를 안 물음
         return None, say + sorted(set(bad))
-    with ThreadPoolExecutor(2) as ex:
+    with ThreadPoolExecutor(3) as ex:
         res += ex.map(f, ids[len(res):])
+    USE.update({"try": 4, "end": LONG})
     got = dict(res)
     late = [i for i in ids if not got[i]]
     if late:
         say.append("다시 물은 도시 " + str(len(late)))
         bad.clear()
         time.sleep(8)
-        got.update(f(i) for i in late)
+        with ThreadPoolExecutor(2) as ex:
+            got.update(ex.map(f, late))
     for i in ids:
         L = got[i] or before(i)
         if L:
             c[i] = L
-    say.append(f"물은 수 {USE['n']} · {round(time.time() - USE['t'])}초")
+    say.append(f"물은 수 {USE['n']} · {round(time.time() - USE['t'])}초 · 한 번에 {sum(USE['ok']) / max(1, len(USE['ok'])):.1f}초 (가장 긴 것 {max(USE['ok'], default=0):.1f}초) · 끊김 {USE['no'] or 0}")
     if USE["seen"]:
         say.append("강수량 · 낙뢰 글: " + ", ".join(sorted(USE["seen"])[:12]))
     if bad:

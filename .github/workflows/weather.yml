@@ -1,0 +1,61 @@
+# 🌦️ 한 시간마다 날씨 파일을 새로 만들어 올림 (GitHub Pages · 커밋을 안 쌓음)
+#   한 시간에 세 번 깨어나지만 (GitHub 시계가 늦거나 빠지는 일이 있어서) 지난 파일이 50분 안 됐으면 바로 쉼
+#   인증키 = 이 저장소의 Settings → Secrets → KMA_KEY (화면과 기록에는 *** 로만 보임)
+#   Pages 설정 = Source를 "GitHub Actions"로
+name: weather
+on:
+  schedule:
+    - cron: "8,28,48 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [make_weather.py, .github/workflows/weather.yml]
+permissions: {}
+concurrency:
+  group: weather
+  cancel-in-progress: false
+jobs:
+  weather:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 날씨 파일 만들기
+        id: make
+        env:
+          KMA_KEY: ${{ secrets.KMA_KEY }}
+          WHO: ${{ github.event_name }}
+        run: |
+          mkdir -p site && cp robots.txt site/
+          F=""; if [ "$WHO" = "workflow_dispatch" ]; then F="--force"; fi
+          python3 make_weather.py --out site/weather.json --prev "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/weather.json" $F
+      - if: steps.make.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+          retention-days: 1
+      - if: steps.make.outputs.publish == 'true'
+        uses: actions/deploy-pages@v5
+  # GitHub은 60일 동안 커밋이 없으면 시계를 끔 → 40일마다 작은 커밋 하나
+  alive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -lt 3456000 ]; then echo "아직 괜찮아요"; exit 0; fi
+          date -u +%F > alive.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add alive.txt && git commit -m "alive" && git push

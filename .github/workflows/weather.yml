@@ -1,11 +1,11 @@
-# 🌦️ 한 시간마다 날씨 파일을 새로 만들어 올림 (GitHub Pages · 커밋을 안 쌓음)
-#   한 시간에 세 번 깨어나지만 (GitHub 시계가 늦거나 빠지는 일이 있어서) 지난 파일이 50분 안 됐으면 바로 쉼
+# 🌦️ 10분마다 날씨 파일을 새로 만들어 올림 (GitHub Pages · 커밋을 안 쌓음)
+#   실제로 잰 것은 깨어날 때마다, 예보는 한 시간에 한 번 · 지난 파일이 9분 안 됐으면 바로 쉼 (make_weather.py FRESH) · 정각을 피한 때 = GitHub 시계는 정각에 몰려 늦거나 빠짐
 #   인증키 = 이 저장소의 Settings → Secrets → KMA_KEY (화면과 기록에는 *** 로만 보임)
 #   Pages 설정 = Source를 "GitHub Actions"로
 name: weather
 on:
   schedule:
-    - cron: "8,28,48 * * * *"
+    - cron: "4,14,24,34,44,54 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
